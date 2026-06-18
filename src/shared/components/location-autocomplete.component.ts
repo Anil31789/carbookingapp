@@ -1,11 +1,10 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnChanges, SimpleChanges, ElementRef, HostListener, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-
-export interface City {
-  name: string;
-  state: string;
-}
+import { Subject, of } from 'rxjs';
+import { debounceTime, distinctUntilChanged, switchMap, catchError } from 'rxjs/operators';
+import { LocationService } from '../../core/services/location.service';
+import { LocationSearchResult } from '../../core/models/location.models';
 
 @Component({
   selector: 'app-location-autocomplete',
@@ -31,17 +30,17 @@ export interface City {
       </div>
 
       <!-- Autocomplete Dropdown List -->
-      <div class="autocomplete-dropdown glass-panel" *ngIf="showDropdown && filteredCities.length > 0">
+      <div class="autocomplete-dropdown glass-panel" *ngIf="showDropdown && filteredLocations.length > 0">
         <div 
-          *ngFor="let city of filteredCities; let i = index" 
+          *ngFor="let loc of filteredLocations; let i = index" 
           class="dropdown-item" 
           [class.active]="i === activeIndex"
           (mouseenter)="activeIndex = i"
-          (mousedown)="$event.preventDefault(); selectCity(city)">
+          (mousedown)="$event.preventDefault(); selectLocation(loc)">
           <span class="material-icons-outlined location-pin-icon">location_on</span>
           <div class="city-meta">
-            <span class="city-name">{{ city.name }}</span>
-            <span class="state-name">{{ city.state }}</span>
+            <span class="city-name">{{ getLocTitle(loc) }}</span>
+            <span class="state-name">{{ getLocSubtitle(loc) }}</span>
           </div>
         </div>
       </div>
@@ -118,7 +117,7 @@ export interface City {
       top: calc(100% + 6px);
       left: 0;
       right: 0;
-      max-height: 200px;
+      max-height: 220px;
       overflow-y: auto;
       border-radius: var(--border-radius-sm);
       border: 1px solid hsl(var(--border-light));
@@ -162,17 +161,25 @@ export interface City {
       display: flex;
       flex-direction: column;
       gap: 2px;
+      width: 100%;
+      overflow: hidden;
     }
 
     .city-name {
       font-size: 0.88rem;
       font-weight: 700;
       color: hsl(var(--text-primary));
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
     }
 
     .state-name {
       font-size: 0.72rem;
       color: hsl(var(--text-secondary));
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
     }
   `]
 })
@@ -184,52 +191,49 @@ export class LocationAutocompleteComponent implements OnInit, OnChanges {
   @Input() iconClass = '';
 
   @Output() valueChange = new EventEmitter<string>();
+  @Output() locationSelected = new EventEmitter<LocationSearchResult>();
 
   inputValue = '';
   showDropdown = false;
-  filteredCities: City[] = [];
+  filteredLocations: LocationSearchResult[] = [];
   activeIndex = -1;
 
-  // Comprehensive database of major Indian cities + intermediate carpooling hubs
-  private citiesList: City[] = [
-    { name: 'Mumbai', state: 'Maharashtra' },
-    { name: 'Pune', state: 'Maharashtra' },
-    { name: 'Nagpur', state: 'Maharashtra' },
-    { name: 'Nashik', state: 'Maharashtra' },
-    { name: 'Aurangabad', state: 'Maharashtra' },
-    { name: 'Thane', state: 'Maharashtra' },
-    { name: 'Navi Mumbai', state: 'Maharashtra' },
-    { name: 'Lonavala', state: 'Maharashtra' },
-    { name: 'Amravati', state: 'Maharashtra' },
-    { name: 'Jalna', state: 'Maharashtra' },
-    { name: 'Ahmednagar', state: 'Maharashtra' },
-    { name: 'Kalyan', state: 'Maharashtra' },
-    { name: 'Bangalore', state: 'Karnataka' },
-    { name: 'Hyderabad', state: 'Telangana' },
-    { name: 'Chennai', state: 'Tamil Nadu' },
-    { name: 'Coimbatore', state: 'Tamil Nadu' },
-    { name: 'Delhi', state: 'Delhi' },
-    { name: 'Kolkata', state: 'West Bengal' },
-    { name: 'Ahmedabad', state: 'Gujarat' },
-    { name: 'Surat', state: 'Gujarat' },
-    { name: 'Bhopal', state: 'Madhya Pradesh' },
-    { name: 'Indore', state: 'Madhya Pradesh' },
-    { name: 'Jaipur', state: 'Rajasthan' },
-    { name: 'Lucknow', state: 'Uttar Pradesh' },
-    { name: 'Kanpur', state: 'Uttar Pradesh' },
-    { name: 'Patna', state: 'Bihar' },
-    { name: 'Kochi', state: 'Kerala' },
-    { name: 'Kurnool', state: 'Andhra Pradesh' },
-    { name: 'Anantapur', state: 'Andhra Pradesh' },
-    { name: 'Visakhapatnam', state: 'Andhra Pradesh' },
-    { name: 'Chandigarh', state: 'Punjab' },
-    { name: 'Dehradun', state: 'Uttarakhand' }
-  ];
-
+  private locationService = inject(LocationService);
   private elementRef = inject(ElementRef);
+  private searchSubject = new Subject<string>();
+
+  // Popular Indian cities for fast one-click access when search input is empty
+  private popularLocations: LocationSearchResult[] = [
+    { placeName: 'Mumbai, Maharashtra', city: 'Mumbai', state: 'Maharashtra', country: 'India', latitude: 19.0760, longitude: 72.8777 },
+    { placeName: 'Pune, Maharashtra', city: 'Pune', state: 'Maharashtra', country: 'India', latitude: 18.5204, longitude: 73.8567 },
+    { placeName: 'Nagpur, Maharashtra', city: 'Nagpur', state: 'Maharashtra', country: 'India', latitude: 21.1458, longitude: 79.0882 },
+    { placeName: 'Nashik, Maharashtra', city: 'Nashik', state: 'Maharashtra', country: 'India', latitude: 19.9975, longitude: 73.7898 },
+    { placeName: 'Bangalore, Karnataka', city: 'Bangalore', state: 'Karnataka', country: 'India', latitude: 12.9716, longitude: 77.5946 },
+    { placeName: 'Hyderabad, Telangana', city: 'Hyderabad', state: 'Telangana', country: 'India', latitude: 17.3850, longitude: 78.4867 }
+  ];
 
   ngOnInit() {
     this.inputValue = this.value;
+
+    // Set up debounced search stream
+    this.searchSubject.pipe(
+      debounceTime(500),
+      distinctUntilChanged(),
+      switchMap(query => {
+        const trimmed = query.trim();
+        if (trimmed.length < 3) {
+          return of(trimmed.length === 0 ? this.popularLocations : []);
+        }
+        return this.locationService.search(trimmed).pipe(
+          catchError(err => {
+            console.error('Autocomplete search service error:', err);
+            return of([]);
+          })
+        );
+      })
+    ).subscribe(results => {
+      this.filteredLocations = results;
+    });
   }
 
   ngOnChanges(changes: SimpleChanges) {
@@ -241,42 +245,43 @@ export class LocationAutocompleteComponent implements OnInit, OnChanges {
   onInputChange(val: string) {
     this.inputValue = val;
     this.valueChange.emit(val);
-    this.filterLocations();
-  }
-
-  filterLocations() {
-    const query = this.inputValue.toLowerCase().trim();
-    if (!query) {
-      // If blank but focused, show popular selections
-      this.filteredCities = this.citiesList.slice(0, 6);
-      this.activeIndex = -1;
-      return;
-    }
-
-    this.filteredCities = this.citiesList.filter(city => 
-      city.name.toLowerCase().includes(query) || 
-      city.state.toLowerCase().includes(query)
-    );
-    this.activeIndex = -1; // Reset active item selection
+    
+    // Push update to debouncing stream
+    this.searchSubject.next(val);
   }
 
   onInputFocus() {
     this.showDropdown = true;
-    this.filterLocations();
+    if (!this.inputValue || this.inputValue.trim().length < 3) {
+      this.filteredLocations = this.popularLocations;
+    }
   }
 
   onInputBlur() {
-    // Timeout handles keyboard/mouse actions registers
+    // Timeout handles keyboard/mouse actions registers before dropdown closes
     setTimeout(() => {
       this.showDropdown = false;
-    }, 150);
+    }, 200);
   }
 
-  selectCity(city: City) {
-    this.inputValue = city.name;
-    this.valueChange.emit(city.name);
+  selectLocation(loc: LocationSearchResult) {
+    this.inputValue = loc.placeName;
+    this.valueChange.emit(loc.placeName);
+    this.locationSelected.emit(loc);
     this.showDropdown = false;
     this.activeIndex = -1;
+  }
+
+  getLocTitle(loc: LocationSearchResult): string {
+    if (!loc.placeName) return '';
+    return loc.placeName.split(',')[0].trim();
+  }
+
+  getLocSubtitle(loc: LocationSearchResult): string {
+    if (!loc.placeName) return '';
+    const parts = loc.placeName.split(',');
+    if (parts.length <= 1) return '';
+    return parts.slice(1).join(',').trim();
   }
 
   // Keyboard Navigation Handling
@@ -284,7 +289,6 @@ export class LocationAutocompleteComponent implements OnInit, OnChanges {
     if (!this.showDropdown) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         this.showDropdown = true;
-        this.filterLocations();
         event.preventDefault();
       }
       return;
@@ -293,25 +297,24 @@ export class LocationAutocompleteComponent implements OnInit, OnChanges {
     switch (event.key) {
       case 'ArrowDown':
         event.preventDefault();
-        if (this.filteredCities.length > 0) {
-          this.activeIndex = (this.activeIndex + 1) % this.filteredCities.length;
+        if (this.filteredLocations.length > 0) {
+          this.activeIndex = (this.activeIndex + 1) % this.filteredLocations.length;
           this.scrollActiveIntoView();
         }
         break;
 
       case 'ArrowUp':
         event.preventDefault();
-        if (this.filteredCities.length > 0) {
-          this.activeIndex = this.activeIndex <= 0 ? this.filteredCities.length - 1 : this.activeIndex - 1;
+        if (this.filteredLocations.length > 0) {
+          this.activeIndex = this.activeIndex <= 0 ? this.filteredLocations.length - 1 : this.activeIndex - 1;
           this.scrollActiveIntoView();
         }
         break;
 
       case 'Enter':
         event.preventDefault();
-        if (this.activeIndex >= 0 && this.activeIndex < this.filteredCities.length) {
-          this.selectCity(this.filteredCities[this.activeIndex]);
-          // Blur the input to hide focus state
+        if (this.activeIndex >= 0 && this.activeIndex < this.filteredLocations.length) {
+          this.selectLocation(this.filteredLocations[this.activeIndex]);
           (event.target as HTMLElement).blur();
         }
         break;

@@ -6,6 +6,7 @@ import { RideStore } from '../../core/store/ride.store';
 import { RideCardComponent } from '../../shared/components/ride-card.component';
 import { LocationAutocompleteComponent } from '../../shared/components/location-autocomplete.component';
 import { SearchQuery, RideFilters } from '../../core/models/ride.models';
+import { LocationSearchResult } from '../../core/models/location.models';
 
 @Component({
   selector: 'app-search',
@@ -45,6 +46,8 @@ import { SearchQuery, RideFilters } from '../../core/models/ride.models';
               <app-location-autocomplete
                 [placeholder]="'Leaving from'"
                 [(value)]="editFrom"
+                (valueChange)="editFromLat = editFromLon = undefined"
+                (locationSelected)="onFromSelected($event)"
                 [icon]="'trip_origin'"
                 [iconClass]="'text-primary'">
               </app-location-autocomplete>
@@ -54,6 +57,8 @@ import { SearchQuery, RideFilters } from '../../core/models/ride.models';
               <app-location-autocomplete
                 [placeholder]="'Going to'"
                 [(value)]="editTo"
+                (valueChange)="editToLat = editToLon = undefined"
+                (locationSelected)="onToSelected($event)"
                 [icon]="'place'"
                 [iconClass]="'text-secondary'">
               </app-location-autocomplete>
@@ -801,6 +806,10 @@ export class SearchComponent implements OnInit {
   editFrom = '';
   editTo = '';
   editDate = '';
+  editFromLat?: number;
+  editFromLon?: number;
+  editToLat?: number;
+  editToLon?: number;
 
   // Local temporary filters
   tempFilters: RideFilters = {
@@ -818,6 +827,10 @@ export class SearchComponent implements OnInit {
       this.editFrom = q.from;
       this.editTo = q.to;
       this.editDate = q.date;
+      this.editFromLat = q.fromLat;
+      this.editFromLon = q.fromLon;
+      this.editToLat = q.toLat;
+      this.editToLon = q.toLon;
     }
 
     // Sync temp filters from store
@@ -829,6 +842,16 @@ export class SearchComponent implements OnInit {
     };
   }
 
+  onFromSelected(loc: LocationSearchResult) {
+    this.editFromLat = loc.latitude;
+    this.editFromLon = loc.longitude;
+  }
+
+  onToSelected(loc: LocationSearchResult) {
+    this.editToLat = loc.latitude;
+    this.editToLon = loc.longitude;
+  }
+
   applyEditSearch() {
     if (!this.editFrom || !this.editTo || !this.editDate) return;
     
@@ -836,7 +859,11 @@ export class SearchComponent implements OnInit {
       from: this.editFrom,
       to: this.editTo,
       date: this.editDate,
-      passengers: this.rideStore.searchQuery()?.passengers || 1
+      passengers: this.rideStore.searchQuery()?.passengers || 1,
+      fromLat: this.editFromLat,
+      fromLon: this.editFromLon,
+      toLat: this.editToLat,
+      toLon: this.editToLon
     };
 
     this.rideStore.setSearchQuery(query);

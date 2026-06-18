@@ -1,5 +1,7 @@
 export interface Stop {
   name: string;
+  latitude?: number;
+  longitude?: number;
   arrivalTime: string;
 }
 
@@ -22,7 +24,11 @@ export interface Ride {
   driverPhone: string;
   isDriverVerified: boolean;
   startLocation: string;
+  startLatitude?: number;
+  startLongitude?: number;
   destination: string;
+  destinationLatitude?: number;
+  destinationLongitude?: number;
   stops: Stop[];
   departureDate: string;
   departureTime: string;
@@ -40,6 +46,10 @@ export interface SearchQuery {
   to: string;
   date: string;
   passengers: number;
+  fromLat?: number;
+  fromLon?: number;
+  toLat?: number;
+  toLon?: number;
 }
 
 export interface RideFilters {

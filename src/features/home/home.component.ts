@@ -9,6 +9,7 @@ import { RideCardComponent } from '../../shared/components/ride-card.component';
 import { LocationAutocompleteComponent } from '../../shared/components/location-autocomplete.component';
 import { RideService } from '../../core/services/ride.service';
 import { Ride } from '../../core/models/ride.models';
+import { LocationSearchResult } from '../../core/models/location.models';
 
 @Component({
   selector: 'app-home',
@@ -50,10 +51,13 @@ import { Ride } from '../../core/models/ride.models';
         <div class="search-card">
           <form (ngSubmit)="onSearch()" class="search-form">
             <!-- From Location Autocomplete -->
+            <!-- From Location Autocomplete -->
             <app-location-autocomplete
               [label]="'Leaving from'"
               [placeholder]="'e.g. Mumbai'"
               [(value)]="searchFrom"
+              (valueChange)="searchFromLat = searchFromLon = undefined"
+              (locationSelected)="onFromSelected($event)"
               [icon]="'trip_origin'"
               [iconClass]="'text-primary'">
             </app-location-autocomplete>
@@ -65,6 +69,8 @@ import { Ride } from '../../core/models/ride.models';
               [label]="'Going to'"
               [placeholder]="'e.g. Pune'"
               [(value)]="searchTo"
+              (valueChange)="searchToLat = searchToLon = undefined"
+              (locationSelected)="onToSelected($event)"
               [icon]="'place'"
               [iconClass]="'text-secondary'">
             </app-location-autocomplete>
@@ -475,6 +481,11 @@ export class HomeComponent implements OnInit {
   searchDate = '';
   searchSeats = 1;
 
+  searchFromLat?: number;
+  searchFromLon?: number;
+  searchToLat?: number;
+  searchToLon?: number;
+
   minDate = '';
   featuredRides: Ride[] = [];
 
@@ -485,8 +496,8 @@ export class HomeComponent implements OnInit {
   ];
 
   recentSearches: SearchQuery[] = [
-    { from: 'Mumbai', to: 'Pune', date: '', passengers: 2 },
-    { from: 'Hyderabad', to: 'Bangalore', date: '', passengers: 1 }
+    { from: 'Mumbai', to: 'Pune', date: '', passengers: 2, fromLat: 19.0760, fromLon: 72.8777, toLat: 18.5204, toLon: 73.8567 },
+    { from: 'Hyderabad', to: 'Bangalore', date: '', passengers: 1, fromLat: 17.3850, fromLon: 78.4867, toLat: 12.9716, toLon: 77.5946 }
   ];
 
   ngOnInit() {
@@ -505,6 +516,16 @@ export class HomeComponent implements OnInit {
     });
   }
 
+  onFromSelected(loc: LocationSearchResult) {
+    this.searchFromLat = loc.latitude;
+    this.searchFromLon = loc.longitude;
+  }
+
+  onToSelected(loc: LocationSearchResult) {
+    this.searchToLat = loc.latitude;
+    this.searchToLon = loc.longitude;
+  }
+
   onSearch() {
     if (!this.searchFrom || !this.searchTo || !this.searchDate) return;
 
@@ -512,7 +533,11 @@ export class HomeComponent implements OnInit {
       from: this.searchFrom,
       to: this.searchTo,
       date: this.searchDate,
-      passengers: Number(this.searchSeats)
+      passengers: Number(this.searchSeats),
+      fromLat: this.searchFromLat,
+      fromLon: this.searchFromLon,
+      toLat: this.searchToLat,
+      toLon: this.searchToLon
     };
 
     // Update store state
@@ -528,6 +553,22 @@ export class HomeComponent implements OnInit {
     this.searchTo = to;
     this.searchDate = new Date().toISOString().split('T')[0]; // today
     this.searchSeats = 1;
+
+    // Set coordinates for popular Indian cities mock coords
+    const cities: { [key: string]: { lat: number; lon: number } } = {
+      'Mumbai': { lat: 19.0760, lon: 72.8777 },
+      'Pune': { lat: 18.5204, lon: 73.8567 },
+      'Nagpur': { lat: 21.1458, lon: 79.0882 },
+      'Hyderabad': { lat: 17.3850, lon: 78.4867 },
+      'Bangalore': { lat: 12.9716, lon: 77.5946 }
+    };
+    const fromCoords = cities[from];
+    const toCoords = cities[to];
+    this.searchFromLat = fromCoords?.lat;
+    this.searchFromLon = fromCoords?.lon;
+    this.searchToLat = toCoords?.lat;
+    this.searchToLon = toCoords?.lon;
+
     this.onSearch();
   }
 
@@ -536,6 +577,10 @@ export class HomeComponent implements OnInit {
     this.searchTo = search.to;
     this.searchDate = search.date;
     this.searchSeats = search.passengers;
+    this.searchFromLat = search.fromLat;
+    this.searchFromLon = search.fromLon;
+    this.searchToLat = search.toLat;
+    this.searchToLon = search.toLon;
     this.onSearch();
   }
 }

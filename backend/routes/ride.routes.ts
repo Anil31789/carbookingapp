@@ -4,6 +4,19 @@ import { authenticateToken } from './auth.routes.js';
 
 const router = Router();
 
+// Helper to calculate distance in km using Haversine formula
+function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371; // Earth's radius in km
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
 // 1. GET /api/rides
 router.get('/', async (req: Request, res: Response) => {
   try {
@@ -79,14 +92,60 @@ router.post('/search', async (req: Request, res: Response) => {
   const depDate = query.date || '';
   const passengerCount = Number(query.passengers) || 1;
 
+  // Extract coordinates if provided
+  const fromLat = query.fromLat !== undefined && query.fromLat !== null ? Number(query.fromLat) : null;
+  const fromLon = query.fromLon !== undefined && query.fromLon !== null ? Number(query.fromLon) : null;
+  const toLat = query.toLat !== undefined && query.toLat !== null ? Number(query.toLat) : null;
+  const toLon = query.toLon !== undefined && query.toLon !== null ? Number(query.toLon) : null;
+
   try {
     let results: any[] = [];
     
     if (isFallback) {
       let temp = memoryDb.rides.map(r => hydrateRideInMemory(r));
       
-      if (fromLoc) temp = temp.filter(r => r.startLocation.toLowerCase().includes(fromLoc));
-      if (toLoc) temp = temp.filter(r => r.destination.toLowerCase().includes(toLoc));
+      // 1. Start location coordinate or string match
+      if (fromLat !== null && fromLon !== null && !isNaN(fromLat) && !isNaN(fromLon)) {
+        temp = temp.filter(r => {
+          if (r.startLatitude !== null && r.startLongitude !== null) {
+            const dist = getDistanceKm(fromLat, fromLon, r.startLatitude, r.startLongitude);
+            if (dist <= 25) return true;
+          }
+          if (Array.isArray(r.stops)) {
+            for (const stop of r.stops) {
+              if (stop.latitude !== undefined && stop.longitude !== undefined) {
+                const dist = getDistanceKm(fromLat, fromLon, Number(stop.latitude), Number(stop.longitude));
+                if (dist <= 25) return true;
+              }
+            }
+          }
+          return false;
+        });
+      } else if (fromLoc) {
+        temp = temp.filter(r => r.startLocation.toLowerCase().includes(fromLoc));
+      }
+
+      // 2. Destination coordinate or string match
+      if (toLat !== null && toLon !== null && !isNaN(toLat) && !isNaN(toLon)) {
+        temp = temp.filter(r => {
+          if (r.destinationLatitude !== null && r.destinationLongitude !== null) {
+            const dist = getDistanceKm(toLat, toLon, r.destinationLatitude, r.destinationLongitude);
+            if (dist <= 25) return true;
+          }
+          if (Array.isArray(r.stops)) {
+            for (const stop of r.stops) {
+              if (stop.latitude !== undefined && stop.longitude !== undefined) {
+                const dist = getDistanceKm(toLat, toLon, Number(stop.latitude), Number(stop.longitude));
+                if (dist <= 25) return true;
+              }
+            }
+          }
+          return false;
+        });
+      } else if (toLoc) {
+        temp = temp.filter(r => r.destination.toLowerCase().includes(toLoc));
+      }
+      
       if (depDate) temp = temp.filter(r => r.departureDate === depDate);
       temp = temp.filter(r => r.availableSeats >= passengerCount);
       
@@ -139,13 +198,39 @@ router.post('/search', async (req: Request, res: Response) => {
       const params: any[] = [passengerCount];
       let pIdx = 2;
       
-      if (fromLoc) {
+      // 1. Start location / coordinate filtering in PostgreSQL
+      if (fromLat !== null && fromLon !== null && !isNaN(fromLat) && !isNaN(fromLon)) {
+        q += ` AND (
+          (r.start_latitude IS NOT NULL AND r.start_longitude IS NOT NULL AND 
+           (6371 * acos(LEAST(1.0, GREATEST(-1.0, sin(radians($${pIdx})) * sin(radians(r.start_latitude)) + cos(radians($${pIdx})) * cos(radians(r.start_latitude)) * cos(radians(r.start_longitude) - radians($${pIdx + 1})))))) <= 25
+          ) OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(r.stops) AS s
+            WHERE (s->>'latitude') IS NOT NULL AND (s->>'longitude') IS NOT NULL AND
+            (6371 * acos(LEAST(1.0, GREATEST(-1.0, sin(radians($${pIdx})) * sin(radians((s->>'latitude')::double precision)) + cos(radians($${pIdx})) * cos(radians((s->>'latitude')::double precision)) * cos(radians((s->>'longitude')::double precision) - radians($${pIdx + 1})))))) <= 25
+          )
+        )`;
+        params.push(fromLat, fromLon);
+        pIdx += 2;
+      } else if (fromLoc) {
         q += ` AND LOWER(r.start_location) LIKE $${pIdx}`;
         params.push(`%${fromLoc}%`);
         pIdx++;
       }
       
-      if (toLoc) {
+      // 2. Destination / coordinate filtering in PostgreSQL
+      if (toLat !== null && toLon !== null && !isNaN(toLat) && !isNaN(toLon)) {
+        q += ` AND (
+          (r.destination_latitude IS NOT NULL AND r.destination_longitude IS NOT NULL AND 
+           (6371 * acos(LEAST(1.0, GREATEST(-1.0, sin(radians($${pIdx})) * sin(radians(r.destination_latitude)) + cos(radians($${pIdx})) * cos(radians(r.destination_latitude)) * cos(radians(r.destination_longitude) - radians($${pIdx + 1})))))) <= 25
+          ) OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(r.stops) AS s
+            WHERE (s->>'latitude') IS NOT NULL AND (s->>'longitude') IS NOT NULL AND
+            (6371 * acos(LEAST(1.0, GREATEST(-1.0, sin(radians($${pIdx})) * sin(radians((s->>'latitude')::double precision)) + cos(radians($${pIdx})) * cos(radians((s->>'latitude')::double precision)) * cos(radians((s->>'longitude')::double precision) - radians($${pIdx + 1})))))) <= 25
+          )
+        )`;
+        params.push(toLat, toLon);
+        pIdx += 2;
+      } else if (toLoc) {
         q += ` AND LOWER(r.destination) LIKE $${pIdx}`;
         params.push(`%${toLoc}%`);
         pIdx++;
@@ -279,7 +364,11 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
         id: rideId,
         driver_id: decoded.userId,
         start_location: rideData.startLocation,
+        start_latitude: rideData.startLatitude ? Number(rideData.startLatitude) : null,
+        start_longitude: rideData.startLongitude ? Number(rideData.startLongitude) : null,
         destination: rideData.destination,
+        destination_latitude: rideData.destinationLatitude ? Number(rideData.destinationLatitude) : null,
+        destination_longitude: rideData.destinationLongitude ? Number(rideData.destinationLongitude) : null,
         stops: rideData.stops || [],
         departure_date: rideData.departureDate,
         departure_time: rideData.departureTime,
@@ -296,10 +385,16 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
       return res.json(hydrateRideInMemory(newRide));
     } else {
       const insertRes = await dbQuery(
-        `INSERT INTO rides (id, driver_id, start_location, destination, stops, departure_date, departure_time, arrival_time, available_seats, total_seats, price_per_seat, vehicle_id, about_ride)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+        `INSERT INTO rides (id, driver_id, start_location, start_latitude, start_longitude, destination, destination_latitude, destination_longitude, stops, departure_date, departure_time, arrival_time, available_seats, total_seats, price_per_seat, vehicle_id, about_ride)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING *`,
         [
-          rideId, decoded.userId, rideData.startLocation, rideData.destination, JSON.stringify(rideData.stops || []),
+          rideId, decoded.userId, rideData.startLocation,
+          rideData.startLatitude ? Number(rideData.startLatitude) : null,
+          rideData.startLongitude ? Number(rideData.startLongitude) : null,
+          rideData.destination,
+          rideData.destinationLatitude ? Number(rideData.destinationLatitude) : null,
+          rideData.destinationLongitude ? Number(rideData.destinationLongitude) : null,
+          JSON.stringify(rideData.stops || []),
           rideData.departureDate, rideData.departureTime, rideData.arrivalTime || '12:00',
           Number(rideData.availableSeats) || 4, Number(rideData.totalSeats) || 4, Number(rideData.pricePerSeat) || 300,
           vehicle ? vehicle.id : null, rideData.aboutRide || ''
@@ -433,7 +528,11 @@ function formatRideRow(r: any) {
     driverPhone: r.driver_phone,
     isDriverVerified: r.is_driver_verified,
     startLocation: r.start_location,
+    startLatitude: r.start_latitude ? Number(r.start_latitude) : null,
+    startLongitude: r.start_longitude ? Number(r.start_longitude) : null,
     destination: r.destination,
+    destinationLatitude: r.destination_latitude ? Number(r.destination_latitude) : null,
+    destinationLongitude: r.destination_longitude ? Number(r.destination_longitude) : null,
     stops: typeof r.stops === 'string' ? JSON.parse(r.stops) : r.stops,
     departureDate: r.departure_date,
     departureTime: r.departure_time,
@@ -466,7 +565,11 @@ function hydrateRideInMemory(r: any) {
     driverPhone: driver ? driver.phone : '',
     isDriverVerified: driver ? driver.is_license_verified : false,
     startLocation: r.start_location,
+    startLatitude: r.start_latitude ? Number(r.start_latitude) : null,
+    startLongitude: r.start_longitude ? Number(r.start_longitude) : null,
     destination: r.destination,
+    destinationLatitude: r.destination_latitude ? Number(r.destination_latitude) : null,
+    destinationLongitude: r.destination_longitude ? Number(r.destination_longitude) : null,
     stops: r.stops,
     departureDate: r.departure_date,
     departureTime: r.departure_time,

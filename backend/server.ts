@@ -6,6 +6,7 @@ import authRoutes from './routes/auth.routes.js';
 import rideRoutes from './routes/ride.routes.js';
 import bookingRoutes from './routes/booking.routes.js';
 import userRoutes from './routes/user.routes.js';
+import locationRoutes from './routes/location.routes.js';
 
 dotenv.config();
 
@@ -24,6 +25,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/rides', rideRoutes);
 app.use('/api/bookings', bookingRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/locations', locationRoutes);
 
 // Basic Healthcheck
 app.get('/health', (req, res) => {

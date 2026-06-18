@@ -88,8 +88,12 @@ async function runSchemaDDL() {
     CREATE TABLE IF NOT EXISTS rides (
       id VARCHAR(100) PRIMARY KEY,
       driver_id VARCHAR(100) REFERENCES users(id) ON DELETE CASCADE,
-      start_location VARCHAR(100) NOT NULL,
-      destination VARCHAR(100) NOT NULL,
+      start_location VARCHAR(200) NOT NULL,
+      start_latitude DECIMAL(9, 6),
+      start_longitude DECIMAL(9, 6),
+      destination VARCHAR(200) NOT NULL,
+      destination_latitude DECIMAL(9, 6),
+      destination_longitude DECIMAL(9, 6),
       stops JSONB DEFAULT '[]'::jsonb,
       departure_date VARCHAR(50) NOT NULL,
       departure_time VARCHAR(20) NOT NULL,
@@ -132,6 +136,15 @@ async function runSchemaDDL() {
   `;
   
   await pool.query(schemaDDL);
+
+  // Schema Migrations (Add coordinates columns to rides if they do not exist)
+  const alterSQL = `
+    ALTER TABLE rides ADD COLUMN IF NOT EXISTS start_latitude DECIMAL(9, 6);
+    ALTER TABLE rides ADD COLUMN IF NOT EXISTS start_longitude DECIMAL(9, 6);
+    ALTER TABLE rides ADD COLUMN IF NOT EXISTS destination_latitude DECIMAL(9, 6);
+    ALTER TABLE rides ADD COLUMN IF NOT EXISTS destination_longitude DECIMAL(9, 6);
+  `;
+  await pool.query(alterSQL);
 
   const triggerSQL = `
     CREATE OR REPLACE FUNCTION restore_seats_on_booking_delete()
@@ -272,6 +285,27 @@ function getMockDataSet() {
     { from: 'Pune', to: 'Nagpur', duration: 13, distance: 710, basePrice: 1100, stops: ['Ahmednagar', 'Jalna', 'Amravati'] }
   ];
 
+  const cityCoordinates: { [key: string]: { lat: number; lon: number } } = {
+    'Mumbai': { lat: 19.0760, lon: 72.8777 },
+    'Pune': { lat: 18.5204, lon: 73.8567 },
+    'Nagpur': { lat: 21.1458, lon: 79.0882 },
+    'Hyderabad': { lat: 17.3850, lon: 78.4867 },
+    'Bangalore': { lat: 12.9716, lon: 77.5946 },
+    'Delhi': { lat: 28.6139, lon: 77.2090 },
+    'Nashik': { lat: 19.9975, lon: 73.7898 },
+    'Navi Mumbai': { lat: 19.0330, lon: 73.0297 },
+    'Lonavala': { lat: 18.7557, lon: 73.4091 },
+    'Amravati': { lat: 20.9374, lon: 77.7796 },
+    'Jalna': { lat: 19.8410, lon: 75.8830 },
+    'Ahmednagar': { lat: 19.0948, lon: 74.7480 },
+    'Thane': { lat: 19.2183, lon: 72.9781 },
+    'Kalyan': { lat: 19.2403, lon: 73.1305 },
+    'Kurnool': { lat: 15.8281, lon: 78.0373 },
+    'Anantapur': { lat: 14.6819, lon: 77.6006 },
+    'Aurangabad': { lat: 19.8762, lon: 75.3433 },
+    'Nashik Road': { lat: 19.9615, lon: 73.8219 }
+  };
+
   const today = new Date();
   
   for (let i = 0; i < 50; i++) {
@@ -296,17 +330,27 @@ function getMockDataSet() {
 
     const stops = route.stops.map((stopName, idx) => {
       const stopHour = (hour + Math.floor((idx + 1) * (route.duration / (route.stops.length + 1)))) % 24;
+      const coords = cityCoordinates[stopName] || { lat: 19.0760, lon: 72.8777 };
       return {
         name: stopName,
+        latitude: coords.lat,
+        longitude: coords.lon,
         arrivalTime: `${stopHour < 10 ? '0' + stopHour : stopHour}:${minutes}`
       };
     });
+
+    const startCoords = cityCoordinates[route.from] || { lat: 19.0760, lon: 72.8777 };
+    const destCoords = cityCoordinates[route.to] || { lat: 18.5204, lon: 73.8567 };
 
     rides.push({
       id: `ride_${i + 1}`,
       driver_id: driver.id,
       start_location: route.from,
+      start_latitude: startCoords.lat,
+      start_longitude: startCoords.lon,
       destination: route.to,
+      destination_latitude: destCoords.lat,
+      destination_longitude: destCoords.lon,
       stops: stops,
       departure_date: departure.toISOString().split('T')[0],
       departure_time: depTimeStr,
@@ -444,9 +488,9 @@ async function seedDatabaseIfNeeded() {
     // Insert Rides
     for (const r of data.rides) {
       await client.query(
-        `INSERT INTO rides (id, driver_id, start_location, destination, stops, departure_date, departure_time, arrival_time, available_seats, total_seats, price_per_seat, vehicle_id, about_ride)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-        [r.id, r.driver_id, r.start_location, r.destination, JSON.stringify(r.stops), r.departure_date, r.departure_time, r.arrival_time, r.available_seats, r.total_seats, r.price_per_seat, r.vehicle_id, r.about_ride]
+        `INSERT INTO rides (id, driver_id, start_location, start_latitude, start_longitude, destination, destination_latitude, destination_longitude, stops, departure_date, departure_time, arrival_time, available_seats, total_seats, price_per_seat, vehicle_id, about_ride)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+        [r.id, r.driver_id, r.start_location, r.start_latitude, r.start_longitude, r.destination, r.destination_latitude, r.destination_longitude, JSON.stringify(r.stops), r.departure_date, r.departure_time, r.arrival_time, r.available_seats, r.total_seats, r.price_per_seat, r.vehicle_id, r.about_ride]
       );
     }
     

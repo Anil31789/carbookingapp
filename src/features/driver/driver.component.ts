@@ -7,6 +7,7 @@ import { AuthStore } from '../../core/store/auth.store';
 import { BookingStore } from '../../core/store/booking.store';
 import { Stop } from '../../core/models/ride.models';
 import { LocationAutocompleteComponent } from '../../shared/components/location-autocomplete.component';
+import { LocationSearchResult } from '../../core/models/location.models';
 import { RideService } from '../../core/services/ride.service';
 
 interface PassengerRequest {
@@ -166,6 +167,8 @@ interface PassengerRequest {
               [label]="'Starting Point'"
               [placeholder]="'Leaving from (e.g. Mumbai)'"
               [(value)]="from"
+              (valueChange)="fromLat = fromLon = undefined"
+              (locationSelected)="onFromSelected($event)"
               [icon]="'trip_origin'"
               [iconClass]="'text-primary'">
             </app-location-autocomplete>
@@ -190,6 +193,8 @@ interface PassengerRequest {
                   <app-location-autocomplete
                     [placeholder]="'Stop (e.g. Lonavala)'"
                     [(value)]="newStopName"
+                    (valueChange)="newStopLat = newStopLon = undefined"
+                    (locationSelected)="onStopSelected($event)"
                     [icon]="'place'"
                     [iconClass]="'text-tertiary'">
                   </app-location-autocomplete>
@@ -206,6 +211,8 @@ interface PassengerRequest {
               [label]="'Destination Point'"
               [placeholder]="'Going to (e.g. Pune)'"
               [(value)]="to"
+              (valueChange)="toLat = toLon = undefined"
+              (locationSelected)="onToSelected($event)"
               [icon]="'place'"
               [iconClass]="'text-secondary'">
             </app-location-autocomplete>
@@ -904,6 +911,11 @@ export class DriverComponent implements OnInit {
   seats = 4;
   price = 350;
 
+  fromLat?: number;
+  fromLon?: number;
+  toLat?: number;
+  toLon?: number;
+
   // Vehicle Selection parameters
   selectedVehicleId = 'custom';
   vehicleModel = '';
@@ -919,6 +931,8 @@ export class DriverComponent implements OnInit {
   stops: Stop[] = [];
   newStopName = '';
   newStopTime = '';
+  newStopLat?: number;
+  newStopLon?: number;
 
   // Live Requests queue
   get pendingRequests() {
@@ -976,15 +990,34 @@ export class DriverComponent implements OnInit {
     this.activeTab = tab;
   }
 
+  onFromSelected(loc: LocationSearchResult) {
+    this.fromLat = loc.latitude;
+    this.fromLon = loc.longitude;
+  }
+
+  onToSelected(loc: LocationSearchResult) {
+    this.toLat = loc.latitude;
+    this.toLon = loc.longitude;
+  }
+
+  onStopSelected(loc: LocationSearchResult) {
+    this.newStopLat = loc.latitude;
+    this.newStopLon = loc.longitude;
+  }
+
   // Stops actions
   addStop() {
     if (!this.newStopName || !this.newStopTime) return;
     this.stops.push({
       name: this.newStopName,
+      latitude: this.newStopLat,
+      longitude: this.newStopLon,
       arrivalTime: this.newStopTime
     });
     this.newStopName = '';
     this.newStopTime = '';
+    this.newStopLat = undefined;
+    this.newStopLon = undefined;
   }
 
   removeStop(idx: number) {
@@ -996,7 +1029,11 @@ export class DriverComponent implements OnInit {
 
     const rideData = {
       startLocation: this.from,
+      startLatitude: this.fromLat,
+      startLongitude: this.fromLon,
       destination: this.to,
+      destinationLatitude: this.toLat,
+      destinationLongitude: this.toLon,
       stops: [...this.stops],
       departureDate: this.date,
       departureTime: this.time,
@@ -1046,7 +1083,11 @@ export class DriverComponent implements OnInit {
     this.rideStore.publishRide(rideData, () => {
       // Clear forms
       this.from = '';
+      this.fromLat = undefined;
+      this.fromLon = undefined;
       this.to = '';
+      this.toLat = undefined;
+      this.toLon = undefined;
       this.stops = [];
       this.about = '';
       this.price = 350;
