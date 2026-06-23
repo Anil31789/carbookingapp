@@ -102,7 +102,8 @@ async function runSchemaDDL() {
       total_seats INT NOT NULL,
       price_per_seat INT NOT NULL,
       vehicle_id VARCHAR(100) REFERENCES vehicles(id) ON DELETE SET NULL,
-      about_ride TEXT
+      about_ride TEXT,
+      status VARCHAR(20) DEFAULT 'active' CHECK (status IN ('active', 'cancelled', 'completed'))
     );
 
     CREATE TABLE IF NOT EXISTS bookings (
@@ -111,9 +112,9 @@ async function runSchemaDDL() {
       passenger_id VARCHAR(100) REFERENCES users(id) ON DELETE CASCADE,
       seats_booked INT NOT NULL,
       total_price INT NOT NULL,
-      status VARCHAR(20) CHECK (status IN ('upcoming', 'completed', 'cancelled')),
+      status VARCHAR(20) CHECK (status IN ('pending', 'upcoming', 'completed', 'cancelled')),
       booking_date VARCHAR(50) NOT NULL,
-      payment_method VARCHAR(20) CHECK (payment_method IN ('UPI', 'Card', 'Wallet')),
+      payment_method VARCHAR(20) CHECK (payment_method IN ('UPI', 'Card', 'Wallet', 'Cash')),
       payment_status VARCHAR(20) CHECK (payment_status IN ('Paid', 'Refunded', 'Pending'))
     );
 
@@ -125,7 +126,8 @@ async function runSchemaDDL() {
       reviewer_photo TEXT,
       rating INT NOT NULL CHECK (rating >= 1 AND rating <= 5),
       comment TEXT,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      booking_id VARCHAR(100) REFERENCES bookings(id) ON DELETE SET NULL UNIQUE
     );
 
     CREATE TABLE IF NOT EXISTS refresh_tokens (
@@ -137,12 +139,25 @@ async function runSchemaDDL() {
   
   await pool.query(schemaDDL);
 
-  // Schema Migrations (Add coordinates columns to rides if they do not exist)
+  // Schema Migrations (Add coordinates and status columns to rides if they do not exist)
   const alterSQL = `
     ALTER TABLE rides ADD COLUMN IF NOT EXISTS start_latitude DECIMAL(9, 6);
     ALTER TABLE rides ADD COLUMN IF NOT EXISTS start_longitude DECIMAL(9, 6);
     ALTER TABLE rides ADD COLUMN IF NOT EXISTS destination_latitude DECIMAL(9, 6);
     ALTER TABLE rides ADD COLUMN IF NOT EXISTS destination_longitude DECIMAL(9, 6);
+    ALTER TABLE rides ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'active';
+    
+    -- Drop constraint for bookings check so we can update values
+    ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_payment_method_check;
+    ALTER TABLE bookings ADD CONSTRAINT bookings_payment_method_check CHECK (payment_method IN ('UPI', 'Card', 'Wallet', 'Cash'));
+
+    ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_status_check;
+    ALTER TABLE bookings ADD CONSTRAINT bookings_status_check CHECK (status IN ('pending', 'upcoming', 'completed', 'cancelled'));
+
+    -- Update reviews schema
+    ALTER TABLE reviews ADD COLUMN IF NOT EXISTS booking_id VARCHAR(100) REFERENCES bookings(id) ON DELETE SET NULL;
+    ALTER TABLE reviews DROP CONSTRAINT IF EXISTS reviews_booking_id_key;
+    ALTER TABLE reviews ADD CONSTRAINT reviews_booking_id_key UNIQUE (booking_id);
   `;
   await pool.query(alterSQL);
 
@@ -359,7 +374,8 @@ function getMockDataSet() {
       total_seats: totalSeats,
       price_per_seat: Math.round(route.basePrice * (0.9 + Math.random() * 0.2)),
       vehicle_id: vehicle.id,
-      about_ride: `Hey! I am driving down to ${route.to} for business purposes. Safe driving is my priority. Luggage space is available in the boot. Please book your seats in advance!`
+      about_ride: `Hey! I am driving down to ${route.to} for business purposes. Safe driving is my priority. Luggage space is available in the boot. Please book your seats in advance!`,
+      status: 'active'
     });
   }
 
@@ -488,9 +504,9 @@ async function seedDatabaseIfNeeded() {
     // Insert Rides
     for (const r of data.rides) {
       await client.query(
-        `INSERT INTO rides (id, driver_id, start_location, start_latitude, start_longitude, destination, destination_latitude, destination_longitude, stops, departure_date, departure_time, arrival_time, available_seats, total_seats, price_per_seat, vehicle_id, about_ride)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-        [r.id, r.driver_id, r.start_location, r.start_latitude, r.start_longitude, r.destination, r.destination_latitude, r.destination_longitude, JSON.stringify(r.stops), r.departure_date, r.departure_time, r.arrival_time, r.available_seats, r.total_seats, r.price_per_seat, r.vehicle_id, r.about_ride]
+        `INSERT INTO rides (id, driver_id, start_location, start_latitude, start_longitude, destination, destination_latitude, destination_longitude, stops, departure_date, departure_time, arrival_time, available_seats, total_seats, price_per_seat, vehicle_id, about_ride, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+        [r.id, r.driver_id, r.start_location, r.start_latitude, r.start_longitude, r.destination, r.destination_latitude, r.destination_longitude, JSON.stringify(r.stops), r.departure_date, r.departure_time, r.arrival_time, r.available_seats, r.total_seats, r.price_per_seat, r.vehicle_id, r.about_ride, r.status]
       );
     }
     

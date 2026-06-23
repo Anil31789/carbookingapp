@@ -4,11 +4,43 @@ import { authenticateToken } from './auth.routes.js';
 
 const router = Router();
 
+// Helper to automatically transition departed rides bookings status to 'completed'
+async function autoUpdateBookingStatuses(passengerId?: string, driverId?: string) {
+  if (isFallback) {
+    const now = new Date();
+    memoryDb.bookings.forEach(b => {
+      if (b.status === 'upcoming') {
+        const ride = memoryDb.rides.find(r => r.id === b.ride_id);
+        if (ride) {
+          const rideDeparture = new Date(`${ride.departure_date}T${ride.departure_time}`);
+          if (rideDeparture < now) {
+            b.status = 'completed';
+          }
+        }
+      }
+    });
+  } else {
+    const updateQuery = `
+      UPDATE bookings b
+      SET status = 'completed'
+      FROM rides r
+      WHERE b.ride_id = r.id
+        AND b.status = 'upcoming'
+        AND CAST(r.departure_date || 'T' || r.departure_time AS TIMESTAMP) < CURRENT_TIMESTAMP
+        ${passengerId ? 'AND b.passenger_id = $1' : ''}
+        ${driverId ? 'AND r.driver_id = $1' : ''}
+    `;
+    const params = passengerId ? [passengerId] : (driverId ? [driverId] : []);
+    await dbQuery(updateQuery, params);
+  }
+}
+
 // 1. GET /api/bookings/user/:passengerId
 router.get('/user/:passengerId', authenticateToken, async (req: Request, res: Response) => {
   const { passengerId } = req.params;
   
   try {
+    await autoUpdateBookingStatuses(passengerId, undefined);
     let list: any[] = [];
     
     if (isFallback) {
@@ -75,6 +107,13 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
         return res.status(400).json({ error: 'You have already booked seats on this ride' });
       }
 
+      // Past ride check
+      const now = new Date();
+      const rideDeparture = new Date(`${ride.departure_date}T${ride.departure_time}`);
+      if (rideDeparture < now) {
+        return res.status(400).json({ error: 'Cannot book a ride that has already departed' });
+      }
+
       if (ride.available_seats < seats) {
         return res.status(400).json({ error: 'Not enough seats available' });
       }
@@ -129,6 +168,14 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
         if (dupRes.rows.length > 0) {
           await pgClient.query('ROLLBACK');
           return res.status(400).json({ error: 'You have already booked seats on this ride' });
+        }
+
+        // Past ride check
+        const now = new Date();
+        const rideDeparture = new Date(`${ride.departure_date}T${ride.departure_time}`);
+        if (rideDeparture < now) {
+          await pgClient.query('ROLLBACK');
+          return res.status(400).json({ error: 'Cannot book a ride that has already departed' });
         }
 
         if (ride.available_seats < seats) {
@@ -188,6 +235,18 @@ router.post('/:id/cancel', authenticateToken, async (req: Request, res: Response
       if (booking.status === 'cancelled') {
         return res.status(400).json({ error: 'Booking is already cancelled' });
       }
+      if (booking.status === 'completed') {
+        return res.status(400).json({ error: 'Cannot cancel a completed booking' });
+      }
+
+      const ride = memoryDb.rides.find(r => r.id === booking.ride_id);
+      if (ride) {
+        const now = new Date();
+        const rideDeparture = new Date(`${ride.departure_date}T${ride.departure_time}`);
+        if (rideDeparture < now) {
+          return res.status(400).json({ error: 'Cannot cancel booking for a departed ride' });
+        }
+      }
       
       const prevStatus = booking.status;
       booking.status = 'cancelled';
@@ -195,7 +254,6 @@ router.post('/:id/cancel', authenticateToken, async (req: Request, res: Response
       
       // Restore seats ONLY if it was accepted/upcoming
       if (prevStatus === 'upcoming') {
-        const ride = memoryDb.rides.find(r => r.id === booking.ride_id);
         if (ride) {
           ride.available_seats = Math.min(ride.total_seats, ride.available_seats + booking.seats_booked);
         }
@@ -219,6 +277,19 @@ router.post('/:id/cancel', authenticateToken, async (req: Request, res: Response
         if (booking.status === 'cancelled') {
           await pgClient.query('ROLLBACK');
           return res.status(400).json({ error: 'Booking is already cancelled' });
+        }
+        if (booking.status === 'completed') {
+          await pgClient.query('ROLLBACK');
+          return res.status(400).json({ error: 'Cannot cancel a completed booking' });
+        }
+
+        const rRes = await pgClient.query('SELECT * FROM rides WHERE id = $1', [booking.ride_id]);
+        const ride = rRes.rows[0];
+        const now = new Date();
+        const rideDeparture = new Date(`${ride.departure_date}T${ride.departure_time}`);
+        if (rideDeparture < now) {
+          await pgClient.query('ROLLBACK');
+          return res.status(400).json({ error: 'Cannot cancel booking for a departed ride' });
         }
         
         // Update booking status
@@ -254,6 +325,7 @@ router.post('/:id/cancel', authenticateToken, async (req: Request, res: Response
 router.get('/driver', authenticateToken, async (req: Request, res: Response) => {
   const decoded = (req as any).user;
   try {
+    await autoUpdateBookingStatuses(undefined, decoded.userId);
     if (isFallback) {
       const driverRideIds = memoryDb.rides.filter(r => r.driver_id === decoded.userId).map(r => r.id);
       const requests = memoryDb.bookings.filter(b => driverRideIds.includes(b.ride_id));
@@ -268,14 +340,18 @@ router.get('/driver', authenticateToken, async (req: Request, res: Response) => 
           rideId: b.ride_id,
           rideRoute: `${ride.start_location} to ${ride.destination}`,
           status: b.status,
-          totalPrice: b.total_price
+          totalPrice: b.total_price,
+          paymentStatus: b.payment_status,
+          paymentMethod: b.payment_method,
+          departureDate: ride.departure_date,
+          departureTime: ride.departure_time
         };
       });
       return res.json(formatted);
     } else {
       const q = `
         SELECT b.*, u.name AS passenger_name, u.photo_url AS passenger_photo, 
-               r.start_location, r.destination
+               r.start_location, r.destination, r.departure_date, r.departure_time
         FROM bookings b
         JOIN rides r ON b.ride_id = r.id
         JOIN users u ON b.passenger_id = u.id
@@ -291,7 +367,11 @@ router.get('/driver', authenticateToken, async (req: Request, res: Response) => 
         rideId: row.ride_id,
         rideRoute: `${row.start_location} to ${row.destination}`,
         status: row.status,
-        totalPrice: row.total_price
+        totalPrice: row.total_price,
+        paymentStatus: row.payment_status,
+        paymentMethod: row.payment_method,
+        departureDate: row.departure_date,
+        departureTime: row.departure_time
       }));
       return res.json(formatted);
     }
@@ -303,6 +383,7 @@ router.get('/driver', authenticateToken, async (req: Request, res: Response) => 
 
 // 5. POST /api/bookings/:id/accept
 router.post('/:id/accept', authenticateToken, async (req: Request, res: Response) => {
+  const decoded = (req as any).user;
   const { id } = req.params;
   try {
     if (isFallback) {
@@ -312,6 +393,11 @@ router.post('/:id/accept', authenticateToken, async (req: Request, res: Response
       
       const ride = memoryDb.rides.find(r => r.id === booking.ride_id);
       if (!ride) return res.status(404).json({ error: 'Ride not found' });
+
+      // Ownership verification
+      if (ride.driver_id !== decoded.userId) {
+        return res.status(403).json({ error: 'Unauthorized. You are not the driver of this ride.' });
+      }
       
       if (ride.available_seats < booking.seats_booked) {
         booking.status = 'cancelled';
@@ -320,7 +406,6 @@ router.post('/:id/accept', authenticateToken, async (req: Request, res: Response
       }
       
       booking.status = 'upcoming';
-      booking.payment_status = 'Paid';
       ride.available_seats = Math.max(0, ride.available_seats - booking.seats_booked);
       return res.json(true);
     } else {
@@ -343,12 +428,19 @@ router.post('/:id/accept', authenticateToken, async (req: Request, res: Response
         
         const rRes = await pgClient.query('SELECT * FROM rides WHERE id = $1 FOR UPDATE', [booking.ride_id]);
         const ride = rRes.rows[0];
+
+        // Ownership verification
+        if (ride.driver_id !== decoded.userId) {
+          await pgClient.query('ROLLBACK');
+          return res.status(403).json({ error: 'Unauthorized. You are not the driver of this ride.' });
+        }
+
         if (ride.available_seats < booking.seats_booked) {
           await pgClient.query('ROLLBACK');
           return res.status(400).json({ error: 'Not enough seats available' });
         }
         
-        await pgClient.query("UPDATE bookings SET status = 'upcoming', payment_status = 'Paid' WHERE id = $1", [id]);
+        await pgClient.query("UPDATE bookings SET status = 'upcoming' WHERE id = $1", [id]);
         await pgClient.query("UPDATE rides SET available_seats = available_seats - $1 WHERE id = $2", [booking.seats_booked, booking.ride_id]);
         
         await pgClient.query('COMMIT');
@@ -368,6 +460,7 @@ router.post('/:id/accept', authenticateToken, async (req: Request, res: Response
 
 // 6. POST /api/bookings/:id/reject
 router.post('/:id/reject', authenticateToken, async (req: Request, res: Response) => {
+  const decoded = (req as any).user;
   const { id } = req.params;
   try {
     if (isFallback) {
@@ -375,10 +468,30 @@ router.post('/:id/reject', authenticateToken, async (req: Request, res: Response
       if (!booking) return res.status(404).json({ error: 'Booking not found' });
       if (booking.status !== 'pending') return res.status(400).json({ error: 'Booking is not pending approval' });
       
+      const ride = memoryDb.rides.find(r => r.id === booking.ride_id);
+      if (!ride) return res.status(404).json({ error: 'Ride not found' });
+
+      if (ride.driver_id !== decoded.userId) {
+        return res.status(403).json({ error: 'Unauthorized. You are not the driver of this ride.' });
+      }
+
       booking.status = 'cancelled';
       booking.payment_status = 'Refunded';
       return res.json(true);
     } else {
+      const bRes = await dbQuery('SELECT * FROM bookings WHERE id = $1', [id]);
+      if (bRes.rows.length === 0) {
+        return res.status(404).json({ error: 'Booking not found' });
+      }
+      const booking = bRes.rows[0];
+      
+      const rRes = await dbQuery('SELECT * FROM rides WHERE id = $1', [booking.ride_id]);
+      const ride = rRes.rows[0];
+
+      if (ride.driver_id !== decoded.userId) {
+        return res.status(403).json({ error: 'Unauthorized. You are not the driver of this ride.' });
+      }
+
       const result = await dbQuery(
         "UPDATE bookings SET status = 'cancelled', payment_status = 'Refunded' WHERE id = $1 AND status = 'pending'",
         [id]
@@ -390,6 +503,76 @@ router.post('/:id/reject', authenticateToken, async (req: Request, res: Response
     }
   } catch (err) {
     console.error('Reject Booking Error:', err);
+    return res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// 7. POST /api/bookings/:id/mark-paid
+router.post('/:id/mark-paid', authenticateToken, async (req: Request, res: Response) => {
+  const decoded = (req as any).user;
+  const { id } = req.params;
+
+  try {
+    if (isFallback) {
+      const booking = memoryDb.bookings.find(b => b.id === id);
+      if (!booking) return res.status(404).json({ error: 'Booking not found' });
+      
+      const ride = memoryDb.rides.find(r => r.id === booking.ride_id);
+      if (!ride) return res.status(404).json({ error: 'Ride not found' });
+      
+      if (ride.driver_id !== decoded.userId) {
+        return res.status(403).json({ error: 'Unauthorized. You are not the driver of this ride.' });
+      }
+
+      const now = new Date();
+      const rideDeparture = new Date(`${ride.departure_date}T${ride.departure_time}`);
+      if (rideDeparture > now) {
+        return res.status(400).json({ error: 'Cannot mark payment as paid before ride completion' });
+      }
+
+      booking.payment_status = 'Paid';
+      return res.json(true);
+    } else {
+      const pgClient = await pool?.connect();
+      if (!pgClient) return res.status(500).json({ error: 'DB pool offline' });
+
+      try {
+        await pgClient.query('BEGIN');
+
+        const bRes = await pgClient.query('SELECT * FROM bookings WHERE id = $1 FOR UPDATE', [id]);
+        if (bRes.rows.length === 0) {
+          await pgClient.query('ROLLBACK');
+          return res.status(404).json({ error: 'Booking not found' });
+        }
+        const booking = bRes.rows[0];
+
+        const rRes = await pgClient.query('SELECT * FROM rides WHERE id = $1 FOR UPDATE', [booking.ride_id]);
+        const ride = rRes.rows[0];
+
+        if (ride.driver_id !== decoded.userId) {
+          await pgClient.query('ROLLBACK');
+          return res.status(403).json({ error: 'Unauthorized. You are not the driver of this ride.' });
+        }
+
+        const now = new Date();
+        const rideDeparture = new Date(`${ride.departure_date}T${ride.departure_time}`);
+        if (rideDeparture > now) {
+          await pgClient.query('ROLLBACK');
+          return res.status(400).json({ error: 'Cannot mark payment as paid before ride completion' });
+        }
+
+        await pgClient.query("UPDATE bookings SET payment_status = 'Paid' WHERE id = $1", [id]);
+        await pgClient.query('COMMIT');
+        return res.json(true);
+      } catch (err) {
+        await pgClient.query('ROLLBACK');
+        throw err;
+      } finally {
+        pgClient.release();
+      }
+    }
+  } catch (err) {
+    console.error('Mark Paid Error:', err);
     return res.status(500).json({ error: 'Server error' });
   }
 });
