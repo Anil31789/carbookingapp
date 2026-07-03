@@ -93,6 +93,70 @@ import { AuthService } from '../../core/services/auth.service';
         </div>
       </section>
 
+      <!-- Legal & Community settings -->
+      <section class="profile-section glass-panel">
+        <h4 class="section-title">Legal & Community</h4>
+        <div class="settings-list">
+          <div class="setting-row-clickable" (click)="navigateToLegal('terms')">
+            <div class="setting-meta">
+              <span class="setting-title">Terms & Conditions</span>
+              <span class="setting-sub">Platform usage rules and responsibilities</span>
+            </div>
+            <span class="material-icons-outlined arrow-icon">chevron_right</span>
+          </div>
+
+          <div class="setting-divider"></div>
+
+          <div class="setting-row-clickable" (click)="navigateToLegal('privacy')">
+            <div class="setting-meta">
+              <span class="setting-title">Privacy Policy</span>
+              <span class="setting-sub">How your data is stored and protected</span>
+            </div>
+            <span class="material-icons-outlined arrow-icon">chevron_right</span>
+          </div>
+
+          <div class="setting-divider"></div>
+
+          <div class="setting-row-clickable" (click)="navigateToLegal('guidelines')">
+            <div class="setting-meta">
+              <span class="setting-title">Community Guidelines</span>
+              <span class="setting-sub">Code of conduct for riders and drivers</span>
+            </div>
+            <span class="material-icons-outlined arrow-icon">chevron_right</span>
+          </div>
+
+          <div class="setting-divider"></div>
+
+          <div class="setting-row-clickable" (click)="navigateToLegal('about')">
+            <div class="setting-meta">
+              <span class="setting-title">About HighwayPool</span>
+              <span class="setting-sub">Our mission, goals, and values</span>
+            </div>
+            <span class="material-icons-outlined arrow-icon">chevron_right</span>
+          </div>
+
+          <div class="setting-divider"></div>
+
+          <div class="setting-row-clickable" (click)="navigateToLegal('contact')">
+            <div class="setting-meta">
+              <span class="setting-title">Contact Us</span>
+              <span class="setting-sub">Get in touch with support</span>
+            </div>
+            <span class="material-icons-outlined arrow-icon">chevron_right</span>
+          </div>
+
+          <div class="setting-divider"></div>
+
+          <div class="setting-row-clickable" (click)="navigateToLegal('donate')">
+            <div class="setting-meta">
+              <span class="setting-title text-primary-color font-semibold">Support HighwayPool (Donate)</span>
+              <span class="setting-sub">Help keep the platform running free</span>
+            </div>
+            <span class="material-icons-outlined arrow-icon primary-heart">favorite</span>
+          </div>
+        </div>
+      </section>
+
       <!-- Log out actions -->
       <div class="profile-actions">
         <button class="ripple-btn btn-secondary logout-btn" (click)="onLogout()">
@@ -365,6 +429,52 @@ import { AuthService } from '../../core/services/auth.service';
     @keyframes spin {
       to { transform: rotate(360deg); }
     }
+
+    /* Legal settings list styling */
+    .settings-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .setting-row-clickable {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding: 14px 0;
+      cursor: pointer;
+      transition: var(--transition-smooth);
+
+      &:hover {
+        opacity: 0.85;
+      }
+      
+      &:active {
+        transform: scale(0.98);
+      }
+    }
+
+    .setting-divider {
+      height: 1px;
+      background-color: hsl(var(--border-light));
+    }
+
+    .arrow-icon {
+      font-size: 20px;
+      color: hsl(var(--text-tertiary));
+    }
+
+    .primary-heart {
+      color: var(--color-danger);
+    }
+    
+    .text-primary-color {
+      color: var(--color-primary) !important;
+    }
+
+    .font-semibold {
+      font-weight: 750;
+    }
   `]
 })
 export class ProfileComponent {
@@ -375,6 +485,10 @@ export class ProfileComponent {
 
   licenseCode = '';
   loading = false;
+
+  navigateToLegal(type: string) {
+    this.router.navigate(['/profile/legal', type]);
+  }
 
   verifyLicense() {
     if (!this.licenseCode) return;
